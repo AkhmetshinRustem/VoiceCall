@@ -1,0 +1,8 @@
+xxHash as bundled in Zstandard
+Copyright (c) Yann Collet - Meta Platforms, Inc
+
+This distribution uses the BSD license option from the Zstandard source tree.
+The conditions and disclaimer are reproduced in Zstandard.txt.
+
+Upstream source and copyright notice:
+https://github.com/facebook/zstd/blob/v1.5.7/lib/common/xxhash.h

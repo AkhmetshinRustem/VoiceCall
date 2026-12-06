@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
+def cache = rootProject.layout.projectDirectory.dir('.voice-cache').asFile
+def generated = layout.buildDirectory.dir('generated/offlineVoice')
+def voicePacker = file('build-tools/PackVoiceAsset.java')
+def components = [
+    'vosk-model-small-ru-0.22.zip': [
+        'https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip',
+        '961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4'],
+    'vosk-model-small-en-us-0.15.zip': [
+        'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip',
+        '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498'],
+    'vosk-android-0.3.75.aar': [
+        'https://repo.maven.apache.org/maven2/com/alphacephei/vosk-android/0.3.75/vosk-android-0.3.75.aar',
+        'ab2f8b91ac8051561aa325546b35fed9a68b36b8121bac5c6fb927525c4adfad'],
+    'jna-5.18.1.aar': [
+        'https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.18.1/jna-5.18.1.aar',
+        '7f053e3ec99e14dd71259c82c1c8a02738d64a13c31226b2acc170f3060951e0'],
+    'zstd-jni-1.5.7-12.jar': [
+        'https://repo.maven.apache.org/maven2/com/github/luben/zstd-jni/1.5.7-12/zstd-jni-1.5.7-12.jar',
+        '33661c9439a0898c4cc844d675bef56f6ea72e11079173c3cfc8f352c6e73f0c'],
+    'zstd-jni-1.5.7-12.aar': [
+        'https://repo.maven.apache.org/maven2/com/github/luben/zstd-jni/1.5.7-12/zstd-jni-1.5.7-12.aar',
+        'd941f350817e48af4cc72f9f473a3ce400727e3e93c8d85a3f623d2907d99bf2']
+]
+
+def sha256 = { File archive ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    archive.withInputStream { input ->
+        byte[] buffer = new byte[65536]
+        for (int count = input.read(buffer); count != -1; count = input.read(buffer)) {
+            digest.update(buffer, 0, count)
+        }
+    }
+    digest.digest().encodeHex().toString()
+}
+
+def prepareVoice = tasks.register('prepareOfflineVoice') {
+    inputs.property('components', components.toString())
+    inputs.file(voicePacker)
+    outputs.dir(generated)
+    outputs.files(components.keySet().collect { new File(cache, it) })
+    doLast {
+        cache.mkdirs()
+        components.each { name, source ->
+            File archive = new File(cache, name)
+            if (archive.isFile() && sha256(archive) == source[1]) return
+            if (gradle.startParameter.offline) {
+                throw new GradleException("Missing or invalid speech dependency: ${name}. Build once without --offline.")
+            }
+            def temp = Files.createTempFile(cache.toPath(), 'voice-', '.download')
+            try {
+                def connection = URI.create(source[0]).toURL().openConnection()
+                connection.connectTimeout = 20000
+                connection.readTimeout = 90000
+                connection.inputStream.withCloseable { input ->
+                    Files.copy(input, temp, StandardCopyOption.REPLACE_EXISTING)
+                }
+                if (sha256(temp.toFile()) != source[1]) {
+                    throw new GradleException("Speech dependency checksum mismatch: ${name}")
+                }
+                Files.move(temp, archive.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        }
+
+        File output = generated.get().asFile
+        project.delete(output)
+        File assets = new File(output, 'assets/voice')
+        assets.mkdirs()
+        String suffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
+        File javaLauncher = new File(System.getProperty('java.home'), "bin/java${suffix}")
+        components.keySet().findAll { it.endsWith('.zip') }.each { name ->
+            project.exec {
+                commandLine javaLauncher, '-cp', new File(cache, 'zstd-jni-1.5.7-12.jar'),
+                        voicePacker, new File(cache, name), new File(assets, "${name}.zst")
+            }
+        }
+    }
+}
+
+android {
+    sourceSets.main.assets.srcDir(generated.map { it.dir('assets') })
+    androidResources.noCompress += ['zst']
+}
+
+tasks.named('preBuild').configure { dependsOn prepareVoice }
+
+dependencies {
+    implementation files(new File(cache, 'vosk-android-0.3.75.aar'),
+                         new File(cache, 'jna-5.18.1.aar'),
+                         new File(cache, 'zstd-jni-1.5.7-12.aar')).builtBy(prepareVoice)
+}
+
