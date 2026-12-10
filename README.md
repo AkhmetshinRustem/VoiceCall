@@ -12,7 +12,7 @@ VoiceCall lets you call a saved contact by speaking their name. It is for people
 
 **Requirements** — Android 12 or later, a device that can place calls, and an offline voice for the language in use. One APK supports ARM64, ARMv7, x86 and x86-64.
 
-1. Open [VoiceCall 0.2.7 on GitHub Releases](../../releases/tag/v0.2.7) and download `VoiceCall-0.2.7-universal.apk` from **Assets**. The APK is signed with the project’s Android debug key.
+1. Open [GitHub Releases](../../releases) and download the universal APK from the latest stable release under **Assets**. Use the release APK for regular installation.
 2. Open the APK and follow Android’s prompts. Android may ask you to allow app installs from your browser or file manager.
 3. Launch VoiceCall from the home screen and grant microphone, contacts and phone permissions. Say a contact’s name when prompted.
 
@@ -21,10 +21,10 @@ VoiceCall lets you call a saved contact by speaking their name. It is for people
 Install JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Set `ANDROID_HOME` or open the project in Android Studio. The first build downloads pinned dependencies and verifies their checksums.
 
 ```sh
-sh ./gradlew :app:assembleDebug :app:lintDebug
+sh ./gradlew :app:assembleRelease :app:lintRelease
 ```
 
-On Windows, use `gradlew.bat` with the same tasks. The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+On Windows, use `gradlew.bat` with the same tasks. The APK is written to `app/build/outputs/apk/release/`. A clean checkout produces an unsigned release APK. Sign it before installing, or use `:app:assembleDebug` for local testing.
 
 ## License
 
