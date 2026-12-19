@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Voice Call</string>
+    <string name="unsupported_system_language">Voice Call supports Russian and English system languages.</string>
 </resources>

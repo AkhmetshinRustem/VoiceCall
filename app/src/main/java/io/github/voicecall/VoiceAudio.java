@@ -14,6 +14,8 @@ import com.sun.jna.NativeLibrary;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.vosk.LibVosk;
+import org.vosk.LogLevel;
 import org.vosk.Model;
 import org.vosk.Recognizer;
 
@@ -22,7 +24,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipInputStream;
 
 final class VoiceAudio implements AutoCloseable {
@@ -59,6 +63,8 @@ final class VoiceAudio implements AutoCloseable {
 
     Model openModel() throws IOException, InterruptedException {
         String name = russian ? "vosk-model-small-ru-0.22" : "vosk-model-small-en-us-0.15";
+        // Vosk logs the grammar, including contact names, at INFO level.
+        LibVosk.setLogLevel(LogLevel.WARNINGS);
         return new Model(new File(unpack(name), name).getAbsolutePath());
     }
 
@@ -96,7 +102,7 @@ final class VoiceAudio implements AutoCloseable {
     }
 
     List<String> listen(Model model, List<String> grammar, String prompt) throws Exception {
-        return listen(model, grammar, null, prompt);
+        return listen(model, grammar, Set.of(), null, prompt);
     }
 
     List<String> contactPhrases(Model model, ContactDirectory directory) {
@@ -105,25 +111,25 @@ final class VoiceAudio implements AutoCloseable {
     }
 
     List<String> listenForName(Model model, List<String> phrases, String stopWord, String prompt) throws Exception {
-        return listen(model, phrases, stopWord, prompt);
+        return listen(model, null, new LinkedHashSet<>(phrases), stopWord, prompt);
     }
 
     @SuppressLint("MissingPermission") // The activity checks all runtime permissions first.
-    private List<String> listen(Model model, List<String> grammar, String stopWord, String prompt) throws Exception {
+    private List<String> listen(Model model, List<String> grammar, Set<String> contactPhrases,
+                                String stopWord, String prompt) throws Exception {
         checkCancelled();
         AudioRecord recorder = openRecorder();
         int rate = recorder.getSampleRate();
-        boolean contactGrammar = grammar != null && stopWord != null;
-        List<String> vocabulary = contactGrammar ? new ArrayList<>(grammar) : grammar;
-        if (contactGrammar) vocabulary.addAll(List.of(stopWord, "[unk]"));
         try (Recognizer recognizer = grammar == null ? new Recognizer(model, rate)
-                     : new Recognizer(model, rate, new JSONArray(vocabulary).toString());
-             Recognizer cancellation = stopWord == null || contactGrammar ? null : new Recognizer(model, rate,
-                     new JSONArray(List.of(stopWord, "[unk]")).toString())) {
+                     : new Recognizer(model, rate, new JSONArray(grammar).toString());
+             Recognizer cancellation = stopWord == null ? null : new Recognizer(model, rate,
+                     new JSONArray(List.of(stopWord, "[unk]")).toString());
+             Recognizer guided = contactPhrases.isEmpty() ? null : new Recognizer(model, rate,
+                     new JSONArray(contactPhrases).put(stopWord).put("[unk]").toString())) {
             if (grammar == null) recognizer.setMaxAlternatives(4);
-            else if (!contactGrammar) recognizer.setEndpointerMode(VOSK_SHORT_ANSWER);
+            else recognizer.setEndpointerMode(VOSK_SHORT_ANSWER);
             if (cancellation != null) cancellation.setWords(true);
-            if (contactGrammar) recognizer.setWords(true);
+            if (guided != null) guided.setWords(true);
             speak(prompt);
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -139,9 +145,13 @@ final class VoiceAudio implements AutoCloseable {
                         && recognizedStop(cancellation.getResult(), stopWord)) {
                     return List.of(stopWord);
                 }
+                // Use the free recognizer to determine the utterance boundary for both results.
+                if (guided != null) guided.acceptWaveForm(samples, count);
                 if (recognizer.acceptWaveForm(samples, count)) {
-                    String json = recognizer.getResult();
-                    List<String> result = contactGrammar ? contactResult(json, grammar, stopWord) : results(json);
+                    List<String> result = results(recognizer.getResult());
+                    if (guided != null) {
+                        addContactResult(result, guided.getResult(), contactPhrases, stopWord);
+                    }
                     if (!result.isEmpty()) {
                         return cancellation != null
                                 && recognizedStop(cancellation.getFinalResult(), stopWord)
@@ -152,23 +162,35 @@ final class VoiceAudio implements AutoCloseable {
             if (cancellation != null && recognizedStop(cancellation.getFinalResult(), stopWord)) {
                 return List.of(stopWord);
             }
-            String json = recognizer.getFinalResult();
-            return contactGrammar ? contactResult(json, grammar, stopWord) : results(json);
+            List<String> result = results(recognizer.getFinalResult());
+            if (guided != null) {
+                addContactResult(result, guided.getFinalResult(), contactPhrases, stopWord);
+            }
+            return result;
         } finally {
             recorder.release();
         }
     }
 
-    static List<String> contactResult(String json, List<String> phrases, String stopWord) throws org.json.JSONException {
-        if (recognizedStop(json, stopWord)) return List.of(stopWord);
+    private static void addContactResult(List<String> result, String json, Set<String> phrases,
+                                         String stopWord) throws org.json.JSONException {
+        if (recognizedStop(json, stopWord)) {
+            result.add(0, stopWord);
+            return;
+        }
+        String phrase = contactResult(json, phrases);
+        if (!phrase.isEmpty() && !result.contains(phrase)) result.add(Math.min(1, result.size()), phrase);
+    }
+
+    static String contactResult(String json, Set<String> phrases) throws org.json.JSONException {
         JSONObject result = new JSONObject(json);
         String phrase = result.optString("text");
         JSONArray words = result.optJSONArray("result");
-        if (!phrases.contains(phrase) || words == null || words.length() == 0) return List.of();
+        if (!phrases.contains(phrase) || words == null || words.length() == 0) return "";
         for (int i = 0; i < words.length(); i++) {
-            if (words.getJSONObject(i).optDouble("conf", 0) < 0.78) return List.of();
+            if (words.getJSONObject(i).optDouble("conf", 0) < 0.78) return "";
         }
-        return List.of(phrase);
+        return phrase;
     }
 
     @SuppressLint("MissingPermission") // The activity checks microphone permission first.

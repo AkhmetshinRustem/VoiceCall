@@ -4,9 +4,9 @@
 
 VoiceCall lets you call a saved contact by speaking their name. It is for people who want to start a call from the home screen without typing or browsing their contacts.
 
-- Say a name, surname or saved nickname. VoiceCall can match approximate names and asks you to choose when there are several contacts or numbers.
+- Say a name, surname or saved nickname. VoiceCall looks for similar spellings and pronunciations, including run-together names and transliterations. It reads up to three matching contacts at a time. Say “next” for more results when offered.
 - Confirm before the call starts, or say “stop” when the app is listening. Once confirmed, VoiceCall starts the call directly through Android.
-- Speech recognition runs on the device with the included English and Russian Vosk models. Prompts use the default Android speech engine and an installed offline voice. VoiceCall uses Russian when Russian is the primary system language and English otherwise.
+- Speech recognition runs on the device with the included English and Russian Vosk models. Prompts use the default Android speech engine and an installed offline voice. VoiceCall uses the primary Android system language when it is English or Russian. For other primary languages, it shows a message and exits before recording.
 
 ## Download and install
 

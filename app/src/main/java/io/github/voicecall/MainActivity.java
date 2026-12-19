@@ -11,9 +11,12 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.telecom.TelecomManager;
 import android.util.Log;
 import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Toast;
 
 import org.vosk.Model;
@@ -26,15 +29,21 @@ import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_PERMISSIONS = 1;
+    private static final long ACCESSIBILITY_START_DELAY_MS = 350;
+    private static final long AUDIO_FOCUS_RETRY_MS = 400;
     private static final String[] REQUIRED = {Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE};
     private static final ExecutorService VOICE = Executors.newSingleThreadExecutor();
 
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable beginWhenReady = this::begin;
+    private long startDelayMs;
     private boolean russian;
     private boolean requested;
     private boolean permissionResultReceived;
     private boolean resumed;
     private boolean started;
+    private boolean focusRetry;
     private Future<?> work;
     private AudioManager audioManager;
     private AudioFocusRequest focus;
@@ -42,7 +51,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setContentView(new View(this));
+        View content = new View(this);
+        content.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        setContentView(content);
         getWindow().setLayout(1, 1);
         getWindow().setWindowAnimations(0);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -51,7 +62,17 @@ public final class MainActivity extends Activity {
         } else {
             suppressTransition();
         }
-        russian = "ru".equals(Resources.getSystem().getConfiguration().getLocales().get(0).getLanguage());
+        String systemLanguage = Resources.getSystem().getConfiguration().getLocales().get(0).getLanguage();
+        if (!"ru".equals(systemLanguage) && !"en".equals(systemLanguage)) {
+            Toast.makeText(this, R.string.unsupported_system_language, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        russian = "ru".equals(systemLanguage);
+        AccessibilityManager accessibility = getSystemService(AccessibilityManager.class);
+        if (accessibility != null && accessibility.isTouchExplorationEnabled()) {
+            startDelayMs = ACCESSIBILITY_START_DELAY_MS;
+        }
         if (state != null && state.getBoolean("started")) {
             finish();
             return;
@@ -75,11 +96,27 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        begin();
+        scheduleBegin();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) scheduleBegin();
+        else main.removeCallbacks(beginWhenReady);
+    }
+
+    private boolean canBegin() {
+        return resumed && hasWindowFocus() && !started && !isFinishing() && !isDestroyed();
+    }
+
+    private void scheduleBegin() {
+        main.removeCallbacks(beginWhenReady);
+        if (canBegin()) main.postDelayed(beginWhenReady, startDelayMs);
     }
 
     private void begin() {
-        if (!resumed || started || isFinishing()) return;
+        if (!canBegin()) return;
         String[] missing = Arrays.stream(REQUIRED)
                 .filter(permission -> checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
                 .toArray(String[]::new);
@@ -89,18 +126,28 @@ public final class MainActivity extends Activity {
             return;
         }
         if (missing.length > 0 && !permissionResultReceived) return;
-        started = true;
         audioManager = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(VoiceAudio.ATTRIBUTES)
                 .setOnAudioFocusChangeListener(change -> {
-                    if (change < 0) finish();
-                }).build();
+                    if (change < 0) {
+                        Log.d("VoiceCall", "Session audio focus lost: " + change);
+                        finish();
+                    }
+                }, main).build();
         if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            abandonFocus();
+            if (!focusRetry) {
+                focusRetry = true;
+                main.postDelayed(beginWhenReady, AUDIO_FOCUS_RETRY_MS);
+                return;
+            }
+            Log.d("VoiceCall", "Startup audio focus denied");
             showError();
             finish();
             return;
         }
+        started = true;
         boolean allowed = missing.length == 0;
         work = VOICE.submit(() -> runSession(allowed));
     }
@@ -193,7 +240,7 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == REQUEST_PERMISSIONS) {
             permissionResultReceived = true;
-            begin();
+            scheduleBegin();
         }
     }
 
@@ -208,7 +255,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        main.removeCallbacks(beginWhenReady);
         if (started) {
+            Log.d("VoiceCall", "Session activity paused");
             if (work != null) work.cancel(true);
             abandonFocus();
             finish();

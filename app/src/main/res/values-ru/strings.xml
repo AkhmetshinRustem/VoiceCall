@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Голосовой звонок</string>
+    <string name="unsupported_system_language">Голосовой звонок поддерживает русский и английский языки системы.</string>
 </resources>
